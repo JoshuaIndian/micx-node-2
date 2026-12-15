@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ml.audio_elevenlabs import generate_patient_audio
+from ml.dataset_d import attach_dataset_d_candidates, resolve_dataset_d_search
 from ml.config import (
     ADAPTION_RUN_JSON,
     AUDIO_CACHE_DIR,
@@ -244,6 +245,8 @@ def predict_and_narrate(
     generate_audio: bool = True,
     audio_cache_dir: Path = AUDIO_CACHE_DIR,
     ocr_fn: Callable[[str | Path | bytes], str] | None = None,
+    dataset_d_search: Any | None = None,
+    dataset_d_enabled: bool | None = None,
 ) -> dict[str, Any]:
     """Run full MedScript prediction (Adaption LoRA + Gemini + RapidFuzz + safety gate + audio).
 
@@ -303,6 +306,16 @@ def predict_and_narrate(
         adaption_model_id=model_id,
     )
 
+    # Dataset D enrichment (opt-in): pass extracted medicine names through the
+    # existing national-catalogue matching interface and attach top-5 candidates.
+    # Disabled by default (DATASET_D_ENABLED / dataset_d_enabled) so default
+    # behavior is unchanged; when enabled, uncertain matches add pharmacist-review
+    # reasons BEFORE the audio gating decision below.
+    plan = attach_dataset_d_candidates(
+        plan,
+        resolve_dataset_d_search(dataset_d_search, dataset_d_enabled),
+    )
+
     if _is_image_input(image_or_text) and not plan["medications"]:
         plan["needs_pharmacist_review"] = True
         msg = "Image OCR backend unavailable or prescription illegible; manual transcription required."
@@ -340,6 +353,11 @@ def main() -> None:
     parser.add_argument("--pharmacist-approved", action="store_true")
     parser.add_argument("--demo-fast", action="store_true", help="Use eleven_flash_v2_5 for low-latency demo.")
     parser.add_argument("--no-audio", action="store_true", help="Skip ElevenLabs TTS generation.")
+    parser.add_argument(
+        "--dataset-d",
+        action="store_true",
+        help="Enrich medications with Dataset D national-catalogue candidates (opt-in).",
+    )
     args = parser.parse_args()
 
     input_val: str | Path = Path(args.input) if Path(args.input).exists() else args.input
@@ -351,6 +369,7 @@ def main() -> None:
         mode=args.mode,
         demo_fast=args.demo_fast,
         generate_audio=not args.no_audio,
+        dataset_d_enabled=True if args.dataset_d else None,
     )
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
